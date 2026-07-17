@@ -3,6 +3,8 @@ name = "IFSRS"
 version = "0.1.0"
 authors = ["Samuel Marquis", "Devin Brite"]
 edition = "2021"
+# `cargo run` launches the app; the compute_probe diagnostic needs --bin
+default-run = "IFSRS"
 include = ["LICENSE", "**/*.rs", "Cargo.toml"]
 rust-version = "1.76"
 
