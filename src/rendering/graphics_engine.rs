@@ -5,8 +5,6 @@ use std::mem::size_of;
 use std::num::NonZeroU32;
 use std::path::Iter;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
-use std::thread::sleep;
-use std::time::Duration;
 use egui::TextureId;
 use egui_wgpu::RenderState;
 use futures::stream::iter;
@@ -103,12 +101,13 @@ impl GraphicsEngine {
         let compute_cmd = self.compute_pipeline.encode_commands(wgpu);
         let render_cmd = self.render_pipeline.encode_commands(wgpu);
 
-        // let moved_tx = self.work_status_tx.clone();
-        // moved_tx.send(()).unwrap();
-        // wgpu.queue.on_submitted_work_done(move || moved_tx.send(()).unwrap());
         wgpu.queue.submit([compute_cmd, render_cmd]);
-        sleep(Duration::from_millis(16));
-        // TODO: determine sleep time
+        // Block until the GPU has actually finished this batch before queueing
+        // the next one. This is the backpressure the old on_submitted_work_done
+        // callback was meant to provide -- that callback never fired because
+        // nothing on this thread ever polled the device. Maintain::Wait IS the
+        // missing poll.
+        wgpu.device.poll(Maintain::Wait);
         self.work_status_tx.send(()).unwrap();
     }
 
