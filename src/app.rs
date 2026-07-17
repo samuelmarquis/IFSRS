@@ -4,7 +4,6 @@ use std::sync::mpsc;
 use std::sync::mpsc::{SyncSender, TryRecvError};
 use std::sync::mpsc::Receiver;
 use std::thread;
-use std::time::Duration;
 use egui::{Frame, TextureId, widgets};
 use rand::random;
 use crate::editors::affine_editor::AffineEditor;
@@ -95,21 +94,18 @@ impl Display<'_> {
 
   /// Called once before the first frame.
   pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-    let (work_status_tx, work_status_rx) = mpsc::sync_channel(1);
     let (ifs_tx, ifs_rx) = mpsc::sync_channel(1);
-    let (app_tx, app_rx) = mpsc::sync_channel(60);
+    let (app_tx, app_rx) = mpsc::sync_channel(1);
 
     let binding = &cc.wgpu_render_state;
     let wgpu = binding.as_ref().expect("wgpu??").clone();
 
-    let _ = work_status_tx.send(());
-
-    let mut engine = GraphicsEngine::new_engine(&wgpu, work_status_tx, ifs_rx, app_tx);
+    let mut engine = GraphicsEngine::new_engine(&wgpu, ifs_rx, app_tx);
     thread::spawn(move || {
       loop {
-        if work_status_rx.recv_timeout(Duration::from_millis(100)).is_ok() {
-          engine.render(&wgpu);
-        }
+        // render() paces itself: it blocks until the GPU finishes each batch,
+        // and blocks waiting for model updates while rendering is paused
+        engine.render(&wgpu);
       }
     });
     // Load previous app state (if any).
@@ -353,22 +349,6 @@ impl eframe::App for Display<'_> {
     });
 
     ctx.request_repaint();
-
-    let m = re_memory::MemoryUse::capture();
-    if m.used().unwrap() > 400000000 {
-      panic!("Getting ahead of the OOMKiller");
-      let mut sum = 0;
-      if let Some(stats) = re_memory::accounting_allocator::tracking_stats() {
-        for item in stats.top_callstacks {
-          sum += item.extant.size * item.stochastic_rate;
-          println!("size({}) * rate({}) = {} | backtrace: {}",
-                   item.extant.size, item.stochastic_rate,
-                   item.extant.size * item.stochastic_rate, item.readable_backtrace);
-        }
-        re_memory::accounting_allocator::set_tracking_callstacks(false);
-        println!("sum:({})", sum);
-      }
-    }
   }
 }
 

@@ -4,7 +4,8 @@ use std::iter::Iterator;
 use std::mem::size_of;
 use std::num::NonZeroU32;
 use std::path::Iter;
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::time::Duration;
 use egui::TextureId;
 use egui_wgpu::RenderState;
 use futures::stream::iter;
@@ -24,12 +25,16 @@ pub struct GraphicsEngine {
     pub render_pipeline: Render,
     pub shader: ShaderModule,
 
-    work_status_tx: SyncSender<()>,
     ifs_rx: Receiver<IFS>,
-    app_tx: SyncSender<TextureId>,
+    /// The one egui texture id the viewport ever gets. On resize the underlying
+    /// wgpu texture is swapped in place via update_egui_texture_from_wgpu_texture,
+    /// so nothing leaks and the UI never needs to learn a new id.
+    texture_id: TextureId,
+    /// The WGSL source the current pipelines were compiled from. Shader and
+    /// pipeline rebuilds only happen when the generated source actually changes.
+    shader_src: String,
     dispatch_count: i32,
     model: IFS,
-    // pub(crate) output_texture: TextureId
 }
 
 // create texture view, create shader, create render_pipeline,
@@ -38,7 +43,6 @@ pub struct GraphicsEngine {
 //TODO: NOT CONST
 pub const HISTOGRAM_WIDTH: usize = 1920;
 pub const HISTOGRAM_HEIGHT: usize = 1080;
-pub const WORKGROUP_SIZE: usize = 256;
 pub const MAX_ITERATORS : usize =	100;
 pub const MAX_PARAMS : usize = (2 * MAX_ITERATORS);
 pub const MAX_PALETTE_COLORS : usize = 256;
@@ -49,7 +53,7 @@ pub const MAX_XAOS : usize = (MAX_ITERATORS * MAX_ITERATORS);
 struct Color([f32; 4]);
 
 impl GraphicsEngine {
-    pub fn new_engine(wgpu: &RenderState, work_status_tx: SyncSender<()>, ifs_rx: Receiver<IFS>, app_tx: SyncSender<TextureId>) -> Self {
+    pub fn new_engine(wgpu: &RenderState, ifs_rx: Receiver<IFS>, app_tx: SyncSender<TextureId>) -> Self {
         let shader_desc = wgpu::include_wgsl!("ifs_kernel.wgsl");
         let shader = wgpu.device.create_shader_module(shader_desc);
 
@@ -58,39 +62,47 @@ impl GraphicsEngine {
         // TODO: unfuck that lol
         let render = Render::init(wgpu, &shader, compute.bind_group_layout.clone(), compute.bind_group.clone(), (1920, 1080));
 
+        // Register the viewport texture exactly once and hand the id to the UI.
         let tex_id = wgpu.renderer.write().register_native_texture(&*wgpu.device, &render.texture_view, FilterMode::Nearest);
+        let _ = app_tx.try_send(tex_id);
 
         Self {
             compute_pipeline: compute,
             render_pipeline: render,
             shader,
-            work_status_tx,
             ifs_rx,
-            app_tx,
+            texture_id: tex_id,
+            shader_src: String::new(),
             dispatch_count: 0,
             model: Default::default(),
         }
     }
 
     pub fn render(&mut self, wgpu: &RenderState) {
-        match self.ifs_rx.try_recv() {
-            Ok(mut model) => {
-                println!("updating model");
-                self.update_model(wgpu, &mut model);
-                self.model = model;
-            }
-            Err(e) => {}
+        // Grab the newest model if there is one. While paused, block (with a
+        // timeout) instead of spinning, since there is nothing else to do.
+        let incoming = if self.model.pause_rendering {
+            self.ifs_rx.recv_timeout(Duration::from_millis(100)).ok()
+        } else {
+            self.ifs_rx.try_recv().ok()
+        };
+        if let Some(mut model) = incoming {
+            println!("updating model");
+            self.update_model(wgpu, &mut model);
+            self.model = model;
         }
-
-        // println!("dispatch: {}", self.dispatch_count);
-        //
+        if self.model.pause_rendering {
+            return;
+        }
 
         wgpu.queue.write_buffer(&self.compute_pipeline.parameters_buffer, 0 as BufferAddress, bytemuck::cast_slice(&[ParametersStruct {
             seed: 699912576,
             width: self.model.width,
             height: self.model.height,
             dispatch_cnt: self.dispatch_count,
-            reset_points_state: 0, // TODO: ??????
+            // first dispatch after a model change: the kernel re-seeds every
+            // point state instead of continuing from stale positions
+            reset_points_state: (self.dispatch_count == 0) as i32,
             invocation_iters: 512,
             padding_1: 0,
             padding_2: 0,
@@ -108,76 +120,75 @@ impl GraphicsEngine {
         // nothing on this thread ever polled the device. Maintain::Wait IS the
         // missing poll.
         wgpu.device.poll(Maintain::Wait);
-        self.work_status_tx.send(()).unwrap();
     }
 
     fn update_model(&mut self, wgpu: &RenderState, model: &mut IFS) {
-        // println!("{:?}", model.camera.create_camera_struct().view_proj_mat);
+        let size_changed = model.width != self.model.width || model.height != self.model.height;
 
-        if let Some(histogram_buffer) = self.reset_histogram(wgpu, model) {
-            self.compute_pipeline.histogram_buffer = histogram_buffer;
+        if size_changed {
+            // new accumulation buffer sized for the new image (created zeroed)
+            self.compute_pipeline.histogram_buffer = Self::create_histogram_buffer(wgpu, model);
             self.compute_pipeline.update_bind_group(wgpu);
             self.render_pipeline.bind_group = self.compute_pipeline.bind_group.clone();
+
+            // resize the output texture, swapping it into the UI's existing
+            // egui texture id -- the old texture drops instead of leaking
+            self.render_pipeline.resize(wgpu, (model.width, model.height));
+            wgpu.renderer.write().update_egui_texture_from_wgpu_texture(
+                &*wgpu.device,
+                &self.render_pipeline.texture_view,
+                FilterMode::Nearest,
+                self.texture_id,
+            );
+        } else {
+            // same size: zero the accumulated histogram on the GPU instead of
+            // uploading width*height*16 bytes of zeroes from the CPU
+            let mut encoder = wgpu.device.create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("Histogram clear"),
+            });
+            encoder.clear_buffer(&self.compute_pipeline.histogram_buffer, 0, None);
+            wgpu.queue.submit([encoder.finish()]);
         }
 
-        // building the iterators creates a new shader
-        self.build_iterators(wgpu, model);
-
-        self.compute_pipeline.recreate_pipeline_with_shader(wgpu, &self.shader);
-        self.render_pipeline.recreate_pipeline_with_shader(wgpu, &self.shader);
-
-        // clear pstates
-        wgpu.queue.write_buffer(&self.compute_pipeline.state_buffer, 0 as BufferAddress, &vec![0u8; size_of::<f32>() * 8 * crate::rendering::pipeline_compute::WORKGROUP_SIZE]);
-
+        // Only pay for shader + pipeline rebuilds when the generated WGSL
+        // actually changed (transform code or params baked into the source).
+        // Camera moves and image settings are plain buffer writes.
+        let (src, iterators) = Self::generate_shader_source(model);
+        if src != self.shader_src {
+            println!("transform source changed, rebuilding pipelines");
+            self.shader = wgpu.device.create_shader_module(ShaderModuleDescriptor {
+                label: None,
+                source: ShaderSource::Wgsl(Cow::Owned(src.clone())),
+            });
+            self.shader_src = src;
+            self.compute_pipeline.recreate_pipeline_with_shader(wgpu, &self.shader);
+            self.render_pipeline.recreate_pipeline_with_shader(wgpu, &self.shader);
+        }
+        wgpu.queue.write_buffer(&self.compute_pipeline.iterators_buffer, 0 as BufferAddress, &bytemuck::cast_slice(&iterators));
 
         self.update_settings(wgpu, model);
 
         // update palette
-        // let color = Color([0.0, 0.0001, 0.4, 1.0]);
-        // let colors = vec![color; MAX_PALETTE_COLORS];
-        // let colors = vec![]
         let mut colors = vec![];
         for i in 0..MAX_PALETTE_COLORS {
             let c = 1.0 - 1.0/MAX_PALETTE_COLORS as f32;
             colors.push([c, c, c, 1.0]);
         }
-
         wgpu.queue.write_buffer(&self.compute_pipeline.palette_buffer, 0 as BufferAddress, &bytemuck::cast_slice(&colors));
 
-        // update parameters
-        wgpu.queue.write_buffer(&self.compute_pipeline.parameters_buffer, 0 as BufferAddress, bytemuck::cast_slice(&[ParametersStruct {
-            seed: 699912576,
-            width: model.width,
-            height: model.height,
-            dispatch_cnt: 0,
-            reset_points_state: 0,
-            invocation_iters: 0,
-            padding_1: 0,
-            padding_2: 0,
-        }]));
-
-        // resize
-        self.render_pipeline.resize(wgpu, (model.width, model.height));
-        let tex_id = wgpu.renderer.write().register_native_texture(&*wgpu.device, &self.render_pipeline.texture_view, FilterMode::Nearest);
-        let _ = self.app_tx.try_send(tex_id).unwrap();
+        // restart accumulation; dispatch 0 sets reset_points_state so the
+        // kernel re-seeds every point state
+        self.dispatch_count = 0;
     }
 
-    pub fn reset_histogram(&self, wgpu: &RenderState, model: &IFS) -> Option<Buffer>{
-        // TODO: if has resize
-        let hist_size = (model.width * model.height) as usize * size_of::<[f32;4]>();
-        let newhist = vec![0; hist_size];
-        if true {
-            let new_hist = wgpu.device.create_buffer_init(&BufferInitDescriptor {
-                label: Some("Histogram buffer"),
-                contents: &newhist, // assuming RGBA8?
-                usage: BufferUsages::STORAGE,
-            });
-
-            return Some(new_hist);
-        } else {
-            wgpu.queue.write_buffer(&self.compute_pipeline.histogram_buffer, 0 as BufferAddress, &newhist);
-            return None;
-        }
+    fn create_histogram_buffer(wgpu: &RenderState, model: &IFS) -> Buffer {
+        wgpu.device.create_buffer(&BufferDescriptor {
+            label: Some("Histogram buffer"),
+            size: ((model.width * model.height) as usize * size_of::<[f32; 4]>()) as BufferAddress,
+            // COPY_DST so clear_buffer can zero it in place on later resets
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
     }
 
 
@@ -197,8 +208,11 @@ impl GraphicsEngine {
             padding2: 0,
         }
     }
-    //TODO NIGHTMARE NIGHTMARE NIGHTMARE NIGHTMARE
-    fn build_iterators(&mut self, wgpu: &RenderState, model: &IFS) {
+    /// Splice the model's transform snippets into the kernel source and build
+    /// the matching IteratorStruct array. Pure -- compiles nothing, so callers
+    /// can compare the result against the currently-loaded source and skip
+    /// the (expensive) shader/pipeline rebuild when nothing changed.
+    fn generate_shader_source(model: &IFS) -> (String, Vec<IteratorStruct>) {
         let mut src_string = String::new();
         let mut iterators: Vec<IteratorStruct> = vec![];
 
@@ -238,23 +252,13 @@ impl GraphicsEngine {
             });
         }
 
-        // TODO: DO NOT REBUILD THE SHADER THIS MUCH
-        // EMBRACE NESTED RFLECTION GARBAGE
-        let src = fs::read_to_string("src/rendering/ifs_kernel.wgsl").unwrap();
+        // Read from disk in dev so the kernel can be hot-edited without
+        // recompiling, but fall back to the compiled-in copy so the binary
+        // works no matter what directory it is launched from.
+        let src = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rendering/ifs_kernel.wgsl"))
+            .unwrap_or_else(|_| include_str!("ifs_kernel.wgsl").to_owned());
 
-        // let src = include_str!("ifs_kernel.wgsl").to_owned();
-        let modified_src = src.replace("@transforms", &src_string);
-
-        let shader_desc = ShaderModuleDescriptor {
-            label: None,
-            source: ShaderSource::Wgsl(Cow::Owned(modified_src)),
-        };
-        let shader = wgpu.device.create_shader_module(shader_desc);
-
-        self.shader = shader;
-
-        // write iterators buffer
-        wgpu.queue.write_buffer(&self.compute_pipeline.iterators_buffer, 0 as BufferAddress, &bytemuck::cast_slice(&iterators));
+        (src.replace("@transforms", &src_string), iterators)
     }
     fn update_settings(&self, wgpu: &RenderState, model: &mut IFS) {
         let settings = SettingsStruct {

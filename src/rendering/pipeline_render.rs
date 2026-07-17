@@ -18,8 +18,10 @@ pub struct Render {
 impl Render {
     pub(crate) fn resize(&mut self, wgpu: &RenderState, size: (u32, u32)) {
         let (width, height) = size;
+        self.width = width;
+        self.height = height;
 
-        let old_tex = std::mem::replace(&mut self.texture, wgpu.device.create_texture(&TextureDescriptor {
+        self.texture = wgpu.device.create_texture(&TextureDescriptor {
             label: None,
             size: Extent3d {
                 width,
@@ -32,7 +34,7 @@ impl Render {
             format: TextureFormat::Rgba8UnormSrgb,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
             view_formats: &[],
-        }));
+        });
 
         self.texture_view = self.texture.create_view(
             &TextureViewDescriptor {
@@ -41,10 +43,10 @@ impl Render {
             }
         );
 
-        // TODO: figure out how to destroy texture >:(
-        // ...safely.
-        // EVIL CODE GNOME TODO: LEAK MORE MEMORY >:^3c
-        //old_tex.destroy();
+        // The old texture and view drop here. The caller swaps the egui-side
+        // texture to the new view (update_egui_texture_from_wgpu_texture), so
+        // no reference keeps the old one alive and wgpu frees it once any
+        // in-flight work using it completes. The gnome is dead.
     }
 
     pub fn init(wgpu: &RenderState, shader: &ShaderModule, bind_group_layout: Arc<BindGroupLayout>, bind_group: Arc<BindGroup>, texture_size: (u32, u32)) -> Self {

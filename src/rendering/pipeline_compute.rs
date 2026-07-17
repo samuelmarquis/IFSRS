@@ -11,7 +11,15 @@ use crate::rendering::gpu_structs::{IteratorStruct, Bufferable, SettingsStruct};
 use wgpu::*;
 use crate::rendering::graphics_engine::*;
 
-pub const WORKGROUP_SIZE: usize = 256;
+/// Number of workgroups launched per compute dispatch.
+pub const WORKGROUP_COUNT: usize = 256;
+/// Threads per workgroup -- MUST match @workgroup_size(..) in ifs_kernel.wgsl.
+pub const WORKGROUP_THREADS: usize = 64;
+/// Total compute invocations per dispatch; each one owns a P_State slot.
+pub const TOTAL_THREADS: usize = WORKGROUP_COUNT * WORKGROUP_THREADS;
+/// Size in bytes of the kernel's P_State struct
+/// (vec4 pos + f32 color_index + f32 dummy0 + i32 iterator_index + i32 iteration_depth).
+pub const P_STATE_SIZE: usize = 32;
 
 pub struct Compute {
     pub histogram_buffer: Buffer,
@@ -40,10 +48,14 @@ impl Compute {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         });
 
-        let state_buffer = wgpu.device.create_buffer_init(&BufferInitDescriptor {
-            label: None,
-            contents: &vec![0u8; size_of::<f32>() * 8 * WORKGROUP_SIZE],
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST
+        // One P_State per invocation. This used to be sized for 256 states while
+        // the dispatch launched 16384 invocations -- 98% of threads were indexing
+        // out of bounds and getting robustness-clamped onto each other's state.
+        let state_buffer = wgpu.device.create_buffer(&BufferDescriptor {
+            label: Some("Point state buffer"),
+            size: (P_STATE_SIZE * TOTAL_THREADS) as BufferAddress,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
 
         let settings_buffer = wgpu.device.create_buffer_init(&BufferInitDescriptor {
@@ -360,7 +372,7 @@ impl Compute {
 
             pass.set_pipeline(&self.compute_pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.dispatch_workgroups(WORKGROUP_SIZE as u32, 1, 1);
+            pass.dispatch_workgroups(WORKGROUP_COUNT as u32, 1, 1);
         }
 
         encoder.finish()

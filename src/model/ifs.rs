@@ -33,14 +33,53 @@ pub struct IFS {
 
 impl Hash for IFS {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.iterators.hash(state);
+        // NOTE: Iterator's own Hash impl is deliberately identity-based (it is
+        // a HashMap key, and its Eq compares ids only -- Hash and Eq must stay
+        // consistent). So hash iterator *contents* here by hand; this hash is
+        // what gates sending model updates to the render thread, and it has to
+        // change when any edit changes.
+        self.iterators.len().hash(state);
+        for it in &self.iterators {
+            it.id.hash(state);
+            it.name.hash(state);
+            it.transform.name.hash(state);
+            it.transform.version.hash(state);
+            it.transform.source_code.hash(state);
+
+            // HashMaps iterate in arbitrary order; sort for a stable hash
+            let mut real: Vec<_> = it.real_params.iter().collect();
+            real.sort_by(|a, b| a.0.cmp(b.0));
+            for (k, v) in real {
+                k.hash(state);
+                v.to_bits().hash(state);
+            }
+            let mut vec3: Vec<_> = it.vec3_params.iter().collect();
+            vec3.sort_by(|a, b| a.0.cmp(b.0));
+            for (k, v) in vec3 {
+                k.hash(state);
+                for c in v {
+                    c.to_bits().hash(state);
+                }
+            }
+
+            it.base_weight.to_bits().hash(state);
+            it.color_speed.to_bits().hash(state);
+            it.color_index.to_bits().hash(state);
+            it.start_weight.to_bits().hash(state);
+            it.opacity.to_bits().hash(state);
+            it.mix.to_bits().hash(state);
+            it.add.to_bits().hash(state);
+
+            let mut weights: Vec<_> = it.weight_to.iter().map(|(k, w)| (k.id, w.to_bits())).collect();
+            weights.sort();
+            weights.hash(state);
+        }
         self.width.hash(state);
         self.height.hash(state);
         self.camera.hash(state);
-        unsafe {
-            std::mem::transmute::<f32, u32>(self.entropy).hash(state);
-        }
+        self.entropy.to_bits().hash(state);
         self.fuse.hash(state);
+        self.pause_rendering.hash(state);
     }
 }
 

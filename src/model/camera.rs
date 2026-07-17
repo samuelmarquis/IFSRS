@@ -30,11 +30,11 @@ impl Hash for Camera {
         unsafe {
             std::mem::transmute::<Point3<f64>, [u64; 3]>(self.position).hash(state);
             std::mem::transmute::<Quaternion<f64>, [u64; 4]>(self.orientation).hash(state);
-            std::mem::transmute::<f64, u64>(self.fov).hash(state);
-            std::mem::transmute::<f64, u64>(self.aperture).hash(state);
-            std::mem::transmute::<f64, u64>(self.focus_distance).hash(state);
-            std::mem::transmute::<f64, u64>(self.dof).hash(state);
         }
+        self.fov.to_bits().hash(state);
+        self.aperture.to_bits().hash(state);
+        self.focus_distance.to_bits().hash(state);
+        self.dof.to_bits().hash(state);
     }
 }
 
