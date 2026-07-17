@@ -237,9 +237,21 @@ fn f_hash4(u1 : u32, u2 : u32, u3 : u32, u4 : u32) -> f32 {
 	return f_hash(xorshift128(pcg_hash_4d(vec4<u32>(u1, u2, u3, u4))));
 }
 
+// Per-thread RNG state, seeded in main() from (seed, thread id, dispatch count).
+// The old implementation incremented `next_sample` -- a single storage-buffer u32
+// shared by every invocation -- non-atomically. All threads read near-identical
+// counter values (perfectly correlated "random" streams, so every point walked
+// the same trajectory), and tens of millions of read-modify-writes per dispatch
+// hammered one memory location from 16k threads.
+var<private> rng_state: vec4<u32>;
+
+fn seed_rng(gid: u32) {
+    rng_state = vec4<u32>(parameters.seed, 0xDEADBEEFu ^ gid, bitcast<u32>(parameters.dispatch_cnt), 0u);
+}
+
 fn random() -> f32 {
-    next_sample++;
-    return f_hash4(parameters.seed, 0xDEADBEEFu, bitcast<u32>(parameters.dispatch_cnt), next_sample);
+    rng_state.w += 1u;
+    return f_hash4(rng_state.x, rng_state.y, rng_state.z, rng_state.w);
 }
 
 //const discarded_point : vec3<f32> = vec3(NaN);
@@ -481,6 +493,7 @@ fn main(
     @builtin(global_invocation_id) id: vec3<u32>
 ) {
 	let gid = id.x;
+	seed_rng(gid);
 
 	var p : P_State;
 	if parameters.reset_points_state == 1 { p = reset_state(); }
@@ -620,11 +633,10 @@ fn vs_main(
 
 @fragment
 fn fs_main(@builtin(position) coord_in: vec4<f32>) -> @location(0) vec4<f32> {
-    // TODO: render from a texture
-    var idx = coord_in.x;
-    idx += coord_in.y * f32(parameters.width);
-
-//    let bg = vec4(0.0, 0.0, settings.camera.depth_of_field * 0.5, 0.0);
-
-    return histogram[parameters.width /2  + u32(floor(idx))];
+    // coord_in is the pixel CENTER (x+0.5, y+0.5): floor each axis separately
+    // before computing the linear index, otherwise the +0.5 on y contributes a
+    // spurious width/2 to the index and shifts the whole image.
+    let x = u32(floor(coord_in.x));
+    let y = u32(floor(coord_in.y));
+    return histogram[x + y * parameters.width];
 }
