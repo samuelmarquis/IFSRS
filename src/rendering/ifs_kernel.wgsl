@@ -89,7 +89,20 @@ struct RealParam {
 
 // we would want this to be coherent, but wgsl doesn't know what that means yet
 
-@group(0) @binding(0) var<storage, read_write> histogram: array<vec4<f32>>;
+// Accumulation cell: fixed-point atomics. Plain `vec4<f32> +=` tears badly
+// under 16k concurrent invocations (row-patterned hit loss that never averages
+// out). IFSRenderer uses GL float atomicAdd here; WGSL has no float atomics,
+// so accumulate scaled integers instead.
+struct HistCell {
+    r: atomic<u32>,
+    g: atomic<u32>,
+    b: atomic<u32>,
+    density: atomic<u32>,
+}
+// 8 fractional bits; wraps after ~16.7M full-opacity hits per pixel
+const FIXED_SCALE: f32 = 256.0;
+
+@group(0) @binding(0) var<storage, read_write> histogram: array<HistCell>;
 
 @group(0) @binding(1) var<storage, read_write> state: array<P_State>;
 
@@ -254,7 +267,10 @@ fn f_hash4(u1 : u32, u2 : u32, u3 : u32, u4 : u32) -> f32 {
 var<private> rng_state: vec4<u32>;
 
 fn seed_rng(gid: u32) {
-    rng_state = vec4<u32>(parameters.seed, 0xDEADBEEFu ^ gid, bitcast<u32>(parameters.dispatch_cnt), 0u);
+    // matches IFSRenderer: counter starts at a hashed offset rather than 0
+    // (small consecutive counter values with few varying inputs let the
+    // hash's structure leak through as visible planes of points)
+    rng_state = vec4<u32>(parameters.seed, gid, bitcast<u32>(parameters.dispatch_cnt), pcg_hash(54321u + parameters.seed));
 }
 
 fn random() -> f32 {
@@ -490,8 +506,17 @@ fn Mitchell_Netravali(x : f32) -> f32
 }
 
 fn accumulate_hit(proj: vec2<i32>, color: vec4<f32>) {
+	// the y ratio-scaling can produce rows outside the image even when NDC
+	// passed the [-1,1] clamp check; without this guard those writes would
+	// robustness-clamp onto the corner pixels
+	if (proj.x < 0 || proj.y < 0 || proj.x >= i32(parameters.width) || proj.y >= i32(parameters.height)) {
+		return;
+	}
 	let ipx = proj.x + proj.y * i32(parameters.width);//pixel index
-	histogram[ipx] += color;
+	atomicAdd(&histogram[ipx].r, u32(color.x * FIXED_SCALE + 0.5));
+	atomicAdd(&histogram[ipx].g, u32(color.y * FIXED_SCALE + 0.5));
+	atomicAdd(&histogram[ipx].b, u32(color.z * FIXED_SCALE + 0.5));
+	atomicAdd(&histogram[ipx].density, u32(color.w * FIXED_SCALE + 0.5));
 }
 
 
@@ -687,7 +712,13 @@ fn fs_main(@builtin(position) coord_in: vec4<f32>) -> @location(0) vec4<f32> {
     // spurious width/2 to the index and shifts the whole image.
     let x = u32(floor(coord_in.x));
     let y = u32(floor(coord_in.y));
-    let acc = histogram[x + y * parameters.width];
+    let i = x + y * parameters.width;
+    let acc = vec4(
+        f32(atomicLoad(&histogram[i].r)),
+        f32(atomicLoad(&histogram[i].g)),
+        f32(atomicLoad(&histogram[i].b)),
+        f32(atomicLoad(&histogram[i].density)),
+    ) / FIXED_SCALE;
     if (acc.w <= 0.0) {
         // unhit pixel: pure background (avoids 0/0 NaN in logscale)
         return vec4(settings.bg_color.rgb, 1.0);

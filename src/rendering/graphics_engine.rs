@@ -117,7 +117,11 @@ impl GraphicsEngine {
         let max_density = 1.0 + (self.total_iterations / pixels) as f32;
 
         wgpu.queue.write_buffer(&self.compute_pipeline.parameters_buffer, 0 as BufferAddress, bytemuck::cast_slice(&[ParametersStruct {
-            seed: 699912576,
+            // fresh seed every dispatch: each batch samples a different
+            // stream family, so per-stream structure averages out instead of
+            // re-accumulating, and camera-move resets never replay identical
+            // trajectories (dispatch_cnt restarts at 0 on every reset)
+            seed: rand::random::<u32>(),
             width: self.model.width,
             height: self.model.height,
             dispatch_cnt: self.dispatch_count,
@@ -323,6 +327,47 @@ impl GraphicsEngine {
             let depth = i32::from_ne_bytes(s[7].to_ne_bytes());
             println!("  pos=({:9.4},{:9.4},{:9.4}) color={:6.3} iter_idx={} depth={}",
                      s[0], s[1], s[2], s[4], idx, depth);
+        }
+    }
+
+    /// DEBUG: print density profiles through the image to characterize the
+    /// striping -- per-row and per-column alpha sums over the full width/height.
+    fn debug_dump_profiles(&self, wgpu: &RenderState) {
+        let (w, h) = (self.model.width as usize, self.model.height as usize);
+        let size = (w * h * size_of::<[f32; 4]>()) as BufferAddress;
+        let staging = wgpu.device.create_buffer(&BufferDescriptor {
+            label: Some("Histogram readback"),
+            size,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = wgpu.device.create_command_encoder(&CommandEncoderDescriptor { label: None });
+        encoder.copy_buffer_to_buffer(&self.compute_pipeline.histogram_buffer, 0, &staging, 0, size);
+        wgpu.queue.submit([encoder.finish()]);
+        let slice = staging.slice(..);
+        slice.map_async(MapMode::Read, |_| {});
+        let _ = wgpu.device.poll(PollType::wait_indefinitely());
+        let data = slice.get_mapped_range();
+        let raw: &[[u32; 4]] = bytemuck::cast_slice(&data);
+        let px: Vec<[f32; 4]> = raw.iter().map(|c| c.map(|v| v as f32 / 256.0)).collect();
+
+        let row_sum: Vec<f32> = (0..h)
+            .map(|y| (0..w).map(|x| px[x + y * w][3]).sum())
+            .collect();
+        let col_sum: Vec<f32> = (0..w)
+            .map(|x| (0..h).map(|y| px[x + y * w][3]).sum())
+            .collect();
+
+        // find the densest band and print consecutive values there
+        let peak_y = row_sum.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap_or(0);
+        let peak_x = col_sum.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap_or(0);
+        println!("== dispatch {}: row profile around y={} ==", self.dispatch_count, peak_y);
+        for y in peak_y.saturating_sub(20)..(peak_y + 20).min(h) {
+            println!("  row {y:4}: {:12.1}", row_sum[y]);
+        }
+        println!("== col profile around x={} ==", peak_x);
+        for x in peak_x.saturating_sub(20)..(peak_x + 20).min(w) {
+            println!("  col {x:4}: {:12.1}", col_sum[x]);
         }
     }
 
