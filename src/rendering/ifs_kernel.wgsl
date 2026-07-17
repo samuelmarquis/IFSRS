@@ -60,6 +60,13 @@ struct Settings {
     filter_param0: f32,
     filter_param1: f32,
     filter_param2: f32,
+
+    // display/tonemap parameters
+    brightness: f32,
+    inv_gamma: f32,
+    gamma_threshold: f32,
+    vibrancy: f32,
+    bg_color: vec4<f32>,
 }
 
 struct Parameters {
@@ -70,7 +77,8 @@ struct Parameters {
 
     reset_points_state: i32,
     invocation_iters: i32,
-    padding_1: u32,
+    // 1 + average hits per pixel accumulated so far (tonemap normalizer)
+    max_density: f32,
     padding_2: u32,
 }
 
@@ -550,7 +558,10 @@ fn main(
 
         let proj  = vec2<i32>(i32(round(projf.x)), i32(round(projf.y)));
 
-		var color = vec4(getPaletteColor(p.color_index), 0.0005);
+		// hit weight is the iterator's opacity (~1.0): the tonemap's density
+		// normalizer is in units of iterations-per-pixel, so plotted weights
+		// must be on the same scale
+		var color = vec4(getPaletteColor(p.color_index), selected_iterator.opacity);
 
 		//TODO: this is the same as dof
 		let defocus = max(0.0, abs(dot(p.pos.xyz - settings.camera.focus_point.xyz, -settings.camera.forward.xyz)) - settings.camera.depth_of_field);
@@ -565,7 +576,7 @@ fn main(
 			continue;//avoid useless histogram writes
         }
 		//mark area in focus with red
-		if (/*settings.mark_area_in_focus != 0 && */defocus < 0.01) {
+		if (settings.mark_area_in_focus != 0 && defocus < 0.01) {
 			color = vec4(1.0, 0.001, 0.0, 0.001);
 		}
         color.x *= color.w;
@@ -631,6 +642,44 @@ fn vs_main(
 }
 
 
+// ---- display: log-density scaling + tonemap, ported from IFSRenderer ----
+
+fn log10(x: f32) -> f32 {
+    return 0.30102999565 * log(x);
+}
+
+// Log density scaling normalized by the average hits/pixel accumulated so
+// far, so a sparse histogram (right after a reset) still displays at full
+// contrast instead of being near-black until it saturates.
+fn logscale(acc: vec4<f32>) -> vec4<f32> {
+    let ls = log10(1.0 + settings.brightness * acc.w / parameters.max_density) / acc.w;
+    return acc * ls;
+}
+
+// tonemapping algo based on Apophysis
+fn tonemap(fp: vec4<f32>) -> vec3<f32> {
+    // xyz: accumulated color (log), w: hit density (log)
+    var funcval = 0.0;
+    if (settings.gamma_threshold != 0.0) {
+        funcval = pow(settings.gamma_threshold, settings.inv_gamma - 1.0);
+    }
+    var alpha: f32;
+    if (fp.w < settings.gamma_threshold) {
+        let frac = fp.w / settings.gamma_threshold;
+        alpha = (1.0 - frac) * fp.w * funcval + frac * pow(fp.w, settings.inv_gamma);
+    } else {
+        alpha = pow(fp.w, settings.inv_gamma);
+    }
+
+    let ls = settings.vibrancy * alpha / fp.w;
+    alpha = clamp(alpha, 0.0, 1.0);
+
+    var o = ls * fp.rgb + (1.0 - settings.vibrancy) * pow(fp.rgb, vec3(settings.inv_gamma));
+    o = clamp(o, vec3(0.0), vec3(1.0));
+    o += (1.0 - alpha) * settings.bg_color.rgb;
+    return clamp(o, vec3(0.0), vec3(1.0));
+}
+
 @fragment
 fn fs_main(@builtin(position) coord_in: vec4<f32>) -> @location(0) vec4<f32> {
     // coord_in is the pixel CENTER (x+0.5, y+0.5): floor each axis separately
@@ -638,5 +687,10 @@ fn fs_main(@builtin(position) coord_in: vec4<f32>) -> @location(0) vec4<f32> {
     // spurious width/2 to the index and shifts the whole image.
     let x = u32(floor(coord_in.x));
     let y = u32(floor(coord_in.y));
-    return histogram[x + y * parameters.width];
+    let acc = histogram[x + y * parameters.width];
+    if (acc.w <= 0.0) {
+        // unhit pixel: pure background (avoids 0/0 NaN in logscale)
+        return vec4(settings.bg_color.rgb, 1.0);
+    }
+    return vec4(tonemap(logscale(acc)), 1.0);
 }

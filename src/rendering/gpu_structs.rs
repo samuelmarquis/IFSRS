@@ -17,7 +17,9 @@ pub struct ParametersStruct
 
     pub reset_points_state: i32,
     pub invocation_iters: i32,
-    pub padding_1: u32,
+    /// 1 + average hits per pixel accumulated so far; the tonemap's log-scale
+    /// normalizer, so sparse histograms display at full contrast immediately
+    pub max_density: f32,
     pub padding_2: u32,
 }
 
@@ -110,6 +112,13 @@ pub struct SettingsStruct {
     pub filter_param0: f32,
     pub filter_param1: f32,
     pub filter_param2: f32,
+
+    // display/tonemap parameters (ported from IFSRenderer's tonemap.frag)
+    pub brightness: f32,
+    pub inv_gamma: f32,
+    pub gamma_threshold: f32,
+    pub vibrancy: f32,
+    pub bg_color: [f32; 4],
 }
 
 impl SettingsStruct {
@@ -128,6 +137,11 @@ impl SettingsStruct {
             filter_param0: 0.0,
             filter_param1: 0.0,
             filter_param2: 0.0,
+            brightness: 1.0,
+            inv_gamma: 1.0,
+            gamma_threshold: 0.0,
+            vibrancy: 1.0,
+            bg_color: [0.0, 0.0, 0.0, 1.0],
         }
     }
 }

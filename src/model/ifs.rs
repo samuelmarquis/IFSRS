@@ -80,6 +80,15 @@ impl Hash for IFS {
         self.entropy.to_bits().hash(state);
         self.fuse.hash(state);
         self.pause_rendering.hash(state);
+        // display-only params: the engine applies these as buffer writes
+        // without restarting accumulation
+        self.brightness.to_bits().hash(state);
+        self.gamma_inv.to_bits().hash(state);
+        self.gamma_thresh.to_bits().hash(state);
+        self.vibrancy.to_bits().hash(state);
+        for c in &self.background_color {
+            c.to_bits().hash(state);
+        }
     }
 }
 

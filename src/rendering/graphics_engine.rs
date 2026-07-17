@@ -34,6 +34,13 @@ pub struct GraphicsEngine {
     /// pipeline rebuilds only happen when the generated source actually changes.
     shader_src: String,
     dispatch_count: i32,
+    /// Iterations per invocation per dispatch. Adapted every dispatch to hit
+    /// the frame-time budget (ported from IFSRenderer's AdjustWorkloadSize):
+    /// small while interacting so resets repopulate fast, huge once idle.
+    invocation_iters: i32,
+    /// Total kernel iterations accumulated into the current histogram; feeds
+    /// the tonemap's density normalizer.
+    total_iterations: u64,
     model: IFS,
 }
 
@@ -79,6 +86,8 @@ impl GraphicsEngine {
             texture_id: tex_id,
             shader_src: String::new(),
             dispatch_count: 0,
+            invocation_iters: 500,
+            total_iterations: 0,
             model: Default::default(),
         }
     }
@@ -100,6 +109,13 @@ impl GraphicsEngine {
             return;
         }
 
+        // include this dispatch's contribution so the tonemap normalizer
+        // matches what the histogram will contain when the display pass reads it
+        self.total_iterations += (self.invocation_iters as u64)
+            * (crate::rendering::pipeline_compute::TOTAL_THREADS as u64);
+        let pixels = (self.model.width * self.model.height).max(1) as u64;
+        let max_density = 1.0 + (self.total_iterations / pixels) as f32;
+
         wgpu.queue.write_buffer(&self.compute_pipeline.parameters_buffer, 0 as BufferAddress, bytemuck::cast_slice(&[ParametersStruct {
             seed: 699912576,
             width: self.model.width,
@@ -108,8 +124,8 @@ impl GraphicsEngine {
             // first dispatch after a model change: the kernel re-seeds every
             // point state instead of continuing from stale positions
             reset_points_state: (self.dispatch_count == 0) as i32,
-            invocation_iters: 512,
-            padding_1: 0,
+            invocation_iters: self.invocation_iters,
+            max_density,
             padding_2: 0,
         }]));
 
@@ -126,19 +142,43 @@ impl GraphicsEngine {
         // nothing on this thread ever polled the device. PollType::Wait IS the
         // missing poll.
         let _ = wgpu.device.poll(PollType::wait_indefinitely());
-        // Then cap the batch rate at ~60/s. Without this gap the loop
-        // resubmits the instant the GPU finishes, monopolizing the device
-        // lock and the GPU itself, and the UI thread's own frames starve
-        // (window stops responding). Unlike the old fixed sleep, this runs
-        // AFTER the completion wait, so it can never fall behind the GPU --
-        // slow dispatches just skip the sleep.
-        if let Some(remaining) = Duration::from_millis(16).checked_sub(started.elapsed()) {
+
+        // Adaptive workload (ported from IFSRenderer): grow the per-dispatch
+        // iteration count while under the frame budget, shrink hard when over,
+        // so dispatches converge to one frame's worth of GPU time. Interacting
+        // (frequent resets) keeps batches small and the image responsive; idle
+        // rendering ramps up to orders of magnitude more throughput.
+        const FRAME_BUDGET: Duration = Duration::from_millis(15);
+        let elapsed = started.elapsed();
+        let adjustment = if elapsed > FRAME_BUDGET { 0.66 } else { 1.1 };
+        self.invocation_iters =
+            ((self.invocation_iters as f64 * adjustment) as i32).clamp(50, 20_000);
+
+        // Cap the batch rate: fast dispatches sleep off the remainder of the
+        // budget so the UI thread's own frames never contend with a tight
+        // resubmit loop. Slow dispatches skip the sleep entirely, so this can
+        // never fall behind the GPU like the old fixed sleep did.
+        if let Some(remaining) = FRAME_BUDGET.checked_sub(elapsed) {
             std::thread::sleep(remaining);
         }
     }
 
     fn update_model(&mut self, wgpu: &RenderState, model: &mut IFS) {
         let size_changed = model.width != self.model.width || model.height != self.model.height;
+
+        // Only pay for shader + pipeline rebuilds when the generated WGSL
+        // actually changed (transform code or params baked into the source).
+        let (src, iterators) = Self::generate_shader_source(model);
+        let src_changed = src != self.shader_src;
+
+        // Display-only edits (brightness/gamma/vibrancy/bg color) must NOT
+        // restart accumulation -- the tonemap reads them live. Accumulation is
+        // only invalid when something that affects plotted points changed.
+        let accum_invalidated = size_changed
+            || src_changed
+            || model.camera != self.model.camera
+            || model.entropy != self.model.entropy
+            || model.fuse != self.model.fuse;
 
         if size_changed {
             // new accumulation buffer sized for the new image (created zeroed)
@@ -155,7 +195,7 @@ impl GraphicsEngine {
                 FilterMode::Nearest,
                 self.texture_id,
             );
-        } else {
+        } else if accum_invalidated {
             // same size: zero the accumulated histogram on the GPU instead of
             // uploading width*height*16 bytes of zeroes from the CPU
             let mut encoder = wgpu.device.create_command_encoder(&CommandEncoderDescriptor {
@@ -165,11 +205,7 @@ impl GraphicsEngine {
             wgpu.queue.submit([encoder.finish()]);
         }
 
-        // Only pay for shader + pipeline rebuilds when the generated WGSL
-        // actually changed (transform code or params baked into the source).
-        // Camera moves and image settings are plain buffer writes.
-        let (src, iterators) = Self::generate_shader_source(model);
-        if src != self.shader_src {
+        if src_changed {
             println!("transform source changed, rebuilding pipelines");
             self.shader = wgpu.device.create_shader_module(ShaderModuleDescriptor {
                 label: None,
@@ -191,9 +227,12 @@ impl GraphicsEngine {
         }
         wgpu.queue.write_buffer(&self.compute_pipeline.palette_buffer, 0 as BufferAddress, &bytemuck::cast_slice(&colors));
 
-        // restart accumulation; dispatch 0 sets reset_points_state so the
-        // kernel re-seeds every point state
-        self.dispatch_count = 0;
+        if accum_invalidated {
+            // restart accumulation; dispatch 0 sets reset_points_state so the
+            // kernel re-seeds every point state
+            self.dispatch_count = 0;
+            self.total_iterations = 0;
+        }
     }
 
     fn create_histogram_buffer(wgpu: &RenderState, model: &IFS) -> Buffer {
@@ -362,7 +401,7 @@ impl GraphicsEngine {
             fog_effect: 0.0,
             itnum: model.iterators.len() as u32,
             palettecnt: MAX_PALETTE_COLORS as i32,
-            mark_area_in_focus: 1,
+            mark_area_in_focus: 0,
             warmup: model.fuse,
             entropy: model.entropy as f32,
             max_filter_radius: 0,
@@ -370,7 +409,17 @@ impl GraphicsEngine {
             filter_method: 0,
             filter_param0: 0.0,
             filter_param1: 0.0,
-            filter_param2: 0.0
+            filter_param2: 0.0,
+            brightness: model.brightness as f32,
+            inv_gamma: model.gamma_inv as f32,
+            gamma_threshold: model.gamma_thresh as f32,
+            vibrancy: model.vibrancy as f32,
+            bg_color: [
+                model.background_color[0],
+                model.background_color[1],
+                model.background_color[2],
+                1.0,
+            ],
         };
 
         wgpu.queue.write_buffer(

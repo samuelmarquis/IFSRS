@@ -9,7 +9,7 @@ pub enum ProjectionType {
 }
 
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Camera {
     pub position: Point3<f64>,
     pub orientation: Quaternion<f64>,
