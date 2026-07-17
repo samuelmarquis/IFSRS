@@ -47,7 +47,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "IFSRS but it's totally not broken",
         native_options,
-        Box::new(|cc| (Box::new(Display::new(cc)))),
+        Box::new(|cc| Ok(Box::new(Display::new(cc)))),
     )
 }
 

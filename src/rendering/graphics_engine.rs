@@ -63,7 +63,7 @@ impl GraphicsEngine {
         let render = Render::init(wgpu, &shader, compute.bind_group_layout.clone(), compute.bind_group.clone(), (1920, 1080));
 
         // Register the viewport texture exactly once and hand the id to the UI.
-        let tex_id = wgpu.renderer.write().register_native_texture(&*wgpu.device, &render.texture_view, FilterMode::Nearest);
+        let tex_id = wgpu.renderer.write().register_native_texture(&wgpu.device, &render.texture_view, FilterMode::Nearest);
         let _ = app_tx.try_send(tex_id);
 
         Self {
@@ -113,13 +113,23 @@ impl GraphicsEngine {
         let compute_cmd = self.compute_pipeline.encode_commands(wgpu);
         let render_cmd = self.render_pipeline.encode_commands(wgpu);
 
+        let started = std::time::Instant::now();
         wgpu.queue.submit([compute_cmd, render_cmd]);
         // Block until the GPU has actually finished this batch before queueing
         // the next one. This is the backpressure the old on_submitted_work_done
         // callback was meant to provide -- that callback never fired because
-        // nothing on this thread ever polled the device. Maintain::Wait IS the
+        // nothing on this thread ever polled the device. PollType::Wait IS the
         // missing poll.
-        wgpu.device.poll(Maintain::Wait);
+        let _ = wgpu.device.poll(PollType::wait_indefinitely());
+        // Then cap the batch rate at ~60/s. Without this gap the loop
+        // resubmits the instant the GPU finishes, monopolizing the device
+        // lock and the GPU itself, and the UI thread's own frames starve
+        // (window stops responding). Unlike the old fixed sleep, this runs
+        // AFTER the completion wait, so it can never fall behind the GPU --
+        // slow dispatches just skip the sleep.
+        if let Some(remaining) = Duration::from_millis(16).checked_sub(started.elapsed()) {
+            std::thread::sleep(remaining);
+        }
     }
 
     fn update_model(&mut self, wgpu: &RenderState, model: &mut IFS) {
@@ -135,7 +145,7 @@ impl GraphicsEngine {
             // egui texture id -- the old texture drops instead of leaking
             self.render_pipeline.resize(wgpu, (model.width, model.height));
             wgpu.renderer.write().update_egui_texture_from_wgpu_texture(
-                &*wgpu.device,
+                &wgpu.device,
                 &self.render_pipeline.texture_view,
                 FilterMode::Nearest,
                 self.texture_id,

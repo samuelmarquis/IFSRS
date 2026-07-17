@@ -70,8 +70,8 @@ impl Render {
         let render_pipeline_layout =
           wgpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
               label: Some("Render Pipeline Layout"),
-              bind_group_layouts: &[&bind_group_layout],
-              push_constant_ranges: &[],
+              bind_group_layouts: &[Some(bind_group_layout.as_ref())],
+              immediate_size: 0,
           });
 
         let render_pipeline = Self::create_pipeline_with(wgpu, &render_pipeline_layout, shader);
@@ -101,8 +101,9 @@ impl Render {
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: "vs_main", // 1.
+                entry_point: Some("vs_main"), // 1.
                 buffers: &[], // 2.
+                compilation_options: Default::default(),
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList, // 1.
@@ -124,14 +125,16 @@ impl Render {
             },
             fragment: Some(wgpu::FragmentState { // 3.
                 module: &shader,
-                entry_point: "fs_main",
+                entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState { // 4.
                     format: Rgba8UnormSrgb,
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
+                compilation_options: Default::default(),
             }),
-            multiview: None,
+            multiview_mask: None,
+            cache: None,
         })
     }
 
@@ -152,6 +155,7 @@ impl Render {
                     // This is what @location(0) in the fragment shader targets
                     Some(wgpu::RenderPassColorAttachment {
                         view: &self.texture_view,
+                        depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(
@@ -169,11 +173,12 @@ impl Render {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
 
 
             render_pass.set_pipeline(&self.pipeline);
-            render_pass.set_bind_group(0, &self.bind_group, &[]);
+            render_pass.set_bind_group(0, Some(self.bind_group.as_ref()), &[]);
             render_pass.draw(0..3, 0..1);
         };
 

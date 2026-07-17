@@ -28,8 +28,8 @@ impl Default for WeightGraphEditor {
 /// Affines from the affine editor will be represented here as macros that can be clicked into
 /// to reveal the flow from in to out.
 impl WeightGraphEditor {
-    pub fn ui_content(&mut self, ctx: &Context){
-        egui::CentralPanel::default().show(ctx, |ui| {
+    pub fn ui_content(&mut self, ui: &mut egui::Ui){
+        egui::CentralPanel::default().show(ui, |ui| {
             let (response, _painter) =
                 ui.allocate_painter(Vec2::new(ui.available_width(), 300.0), Sense::hover());
 

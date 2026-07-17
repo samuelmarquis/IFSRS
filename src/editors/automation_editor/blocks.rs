@@ -223,8 +223,8 @@ impl Block {
 
   //TODO, add icons or something
   pub fn draw(&self, painter: &Painter) {
-    painter.rect(self.body_rect, egui::Rounding::ZERO, BODY_COLOR, *BODY_STROKE);
-    painter.rect(self.label_rect, egui::Rounding::ZERO, self.label_color, *LABEL_STROKE);
+    painter.rect(self.body_rect, egui::CornerRadius::ZERO, BODY_COLOR, *BODY_STROKE, egui::StrokeKind::Middle);
+    painter.rect(self.label_rect, egui::CornerRadius::ZERO, self.label_color, *LABEL_STROKE, egui::StrokeKind::Middle);
 
     match self.block_type {
       BlockType::EFFECT(_) => {

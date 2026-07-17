@@ -131,7 +131,8 @@ impl eframe::App for Display<'_> {
 
 
   /// Called each time the UI needs repainting, which may be many times per second.
-  fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+  fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    let ctx = ui.ctx().clone();
     // TODO: if IFS has updated?
     let new_hash = self.ifs.get_hash();
     if new_hash != self.ifs_hash {
@@ -149,16 +150,16 @@ impl eframe::App for Display<'_> {
 
     fn manage_editor<F>(ctx: &egui::Context, name: &'static str, size: [f32; 2], mut editor: F, show: &mut bool)
     where
-      F: FnMut(),
+      F: FnMut(&mut egui::Ui),
     {
       ctx.show_viewport_immediate(
         egui::ViewportId::from_hash_of(name),
         egui::ViewportBuilder::default()
           .with_title(name)
           .with_inner_size(size),
-        |ctx, class| {
-          editor();
-          if ctx.input(|i| i.viewport().close_requested()) {
+        |ui, class| {
+          editor(ui);
+          if ui.ctx().input(|i| i.viewport().close_requested()) {
             *show = false;
           }
         },
@@ -167,33 +168,33 @@ impl eframe::App for Display<'_> {
 
     //If sub-windows are open, draw them
     if self.show_rcurves {
-      manage_editor(ctx, "Response Curve Editor", [300.0, 300.0],
-                    || { &mut self.response_curve_editor.ui_content(ctx); },
+      manage_editor(&ctx, "Response Curve Editor", [300.0, 300.0],
+                    |ui| { self.response_curve_editor.ui_content(ui); },
                     &mut self.show_rcurves);
     }
     if self.show_palette {
-      manage_editor(ctx, "Palette Editor", [500.0, 300.0],
-                    || { &mut self.palette_editor.ui_content(ctx); },
+      manage_editor(&ctx, "Palette Editor", [500.0, 300.0],
+                    |ui| { self.palette_editor.ui_content(ui); },
                     &mut self.show_palette);
     }
     if self.show_affines {
-      manage_editor(ctx, "Affine Editor", [500.0, 500.0],
-                    || { &mut self.affine_editor.ui_content(ctx); },
+      manage_editor(&ctx, "Affine Editor", [500.0, 500.0],
+                    |ui| { self.affine_editor.ui_content(ui); },
                     &mut self.show_affines);
     }
     if self.show_weights {
-      manage_editor(ctx, "Weights Editor", [500.0, 500.0],
-                    || { &mut self.weight_graph_editor.ui_content(ctx); },
+      manage_editor(&ctx, "Weights Editor", [500.0, 500.0],
+                    |ui| { self.weight_graph_editor.ui_content(ui); },
                     &mut self.show_weights);
     }
     if self.show_automator {
-      manage_editor(ctx, "Automation Editor", [800.0, 500.0],
-                    || { &mut self.automation_editor.ui_content(ctx); },
+      manage_editor(&ctx, "Automation Editor", [800.0, 500.0],
+                    |ui| { self.automation_editor.ui_content(ui); },
                     &mut self.show_automator);
     }
 
-    egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
-      egui::menu::bar(ui, |ui| {
+    egui::Panel::top("top_panel").show(ui, |ui| {
+      egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| {
           if ui.add(widgets::Button::new("New empty world").shortcut_text("Ctrl + N")).clicked() {}
           if ui.add(widgets::Button::new("New random world").shortcut_text("Ctrl + B")).clicked() {}
@@ -237,7 +238,7 @@ impl eframe::App for Display<'_> {
       });
     });
 
-    egui::SidePanel::left("left_panel").resizable(false).show(ctx, |ui| {
+    egui::Panel::left("left_panel").resizable(false).show(ui, |ui| {
       ui.label("Editors");
       if ui.button("Response Curves").clicked() {
         self.show_rcurves = !self.show_rcurves;
@@ -264,7 +265,7 @@ impl eframe::App for Display<'_> {
       }
     });
 
-    egui::SidePanel::right("right_panel").resizable(false).show(ctx, |ui| {
+    egui::Panel::right("right_panel").resizable(false).show(ui, |ui| {
       ui.horizontal(|ui| {
         ui.label("Image dimensions: ");
         integer_edit_field(ui, &mut self.ifs.width);
@@ -277,15 +278,15 @@ impl eframe::App for Display<'_> {
       ui.separator();
       ui.horizontal(|ui| {
         ui.label("Brightness: ");
-        ui.add(egui::DragValue::new(&mut self.ifs.brightness).speed(0.1).clamp_range(0..=UPPER_BOUND));
+        ui.add(egui::DragValue::new(&mut self.ifs.brightness).speed(0.1).range(0..=UPPER_BOUND));
       });
       ui.horizontal(|ui| {
         ui.label("1/Gamma: ");
-        ui.add(egui::DragValue::new(&mut self.ifs.gamma_inv).speed(0.1).clamp_range(0..=UPPER_BOUND));
+        ui.add(egui::DragValue::new(&mut self.ifs.gamma_inv).speed(0.1).range(0..=UPPER_BOUND));
       });
       ui.horizontal(|ui| {
         ui.label("Gamma Threshold: ");
-        ui.add(egui::DragValue::new(&mut self.ifs.gamma_thresh).speed(0.1).clamp_range(0..=UPPER_BOUND));
+        ui.add(egui::DragValue::new(&mut self.ifs.gamma_thresh).speed(0.1).range(0..=UPPER_BOUND));
       });
       ui.horizontal(|ui| {
         ui.label("Vibrancy: ");
@@ -298,11 +299,11 @@ impl eframe::App for Display<'_> {
       ui.separator();
       ui.horizontal(|ui| {
         ui.label("Field of View: ");
-        ui.add(egui::DragValue::new(&mut self.ifs.camera.fov).speed(0.01).clamp_range(1..=180));
+        ui.add(egui::DragValue::new(&mut self.ifs.camera.fov).speed(0.01).range(1..=180));
       });
       ui.horizontal(|ui| {
         ui.label("Aperture: ");
-        ui.add(egui::DragValue::new(&mut self.ifs.camera.aperture).speed(0.01).clamp_range(0..=UPPER_BOUND));
+        ui.add(egui::DragValue::new(&mut self.ifs.camera.aperture).speed(0.01).range(0..=UPPER_BOUND));
       });
       ui.horizontal(|ui| {
         ui.label("Focus Distance: ");
@@ -310,22 +311,22 @@ impl eframe::App for Display<'_> {
       });
       ui.horizontal(|ui| {
         ui.label("Depth of Field: ");
-        ui.add(egui::DragValue::new(&mut self.ifs.camera.dof).speed(0.005).clamp_range(0..=1));
+        ui.add(egui::DragValue::new(&mut self.ifs.camera.dof).speed(0.005).range(0..=1));
       });
       ui.separator();
       ui.horizontal(|ui| {
         ui.label("Entropy: ");
-        ui.add(egui::DragValue::new(&mut self.ifs.entropy).speed(0.01).clamp_range(0..=UPPER_BOUND));
+        ui.add(egui::DragValue::new(&mut self.ifs.entropy).speed(0.01).range(0..=UPPER_BOUND));
       });
       ui.horizontal(|ui| {
         ui.label("Fuse timer: ");
-        ui.add(egui::DragValue::new(&mut self.ifs.fuse).speed(0.01).clamp_range(0..=UPPER_BOUND));
+        ui.add(egui::DragValue::new(&mut self.ifs.fuse).speed(0.01).range(0..=UPPER_BOUND));
       });
       ui.separator();
       ui.horizontal(|ui| {
         ui.label("Stopping SL: ");
         ui.checkbox(&mut self.use_stopping_sl, "");
-        ui.add(egui::DragValue::new(&mut self.ifs.stopping_sl).speed(0.01).clamp_range(0..=UPPER_BOUND));
+        ui.add(egui::DragValue::new(&mut self.ifs.stopping_sl).speed(0.01).range(0..=UPPER_BOUND));
       });
       ui.horizontal(|ui| {
         ui.label("Batch mode: ");
@@ -339,7 +340,7 @@ impl eframe::App for Display<'_> {
       });
     });
 
-    egui::CentralPanel::default().frame(Frame::none()).show(ctx, |ui| {
+    egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
       self.ifs.width = ui.available_width() as u32;
       self.ifs.height = ui.available_height() as u32;
       self.viewport.ui_content(ui, self.viewport_texture);

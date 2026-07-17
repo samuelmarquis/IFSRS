@@ -79,11 +79,11 @@ impl AutomationEditor {
   ///Ensures:
   /// * only valid connections are made
   /// * TODO--drag from IN-terminal with connection to drag the OUT's connection somewhere else
-  pub fn ui_content(&mut self, ctx: &Context) {
+  pub fn ui_content(&mut self, ui: &mut egui::Ui) {
 
-    egui::SidePanel::left("left_panel")
+    egui::Panel::left("left_panel")
       .resizable(false)
-      .show(ctx, |ui| {
+      .show(ui, |ui| {
         if let Some(n_id) = self.selected_block {
           let b = &self.blocks[n_id];
           ui.label(b.name.clone());
@@ -109,7 +109,7 @@ impl AutomationEditor {
           ui.label("Select a node to see properties");
         }
       });
-    egui::CentralPanel::default().show(ctx, |ui| {
+    egui::CentralPanel::default().show(ui, |ui| {
       let (response, painter) =
         ui.allocate_painter(Vec2::new(ui.available_width(),
                                       ui.available_height()),
@@ -142,7 +142,7 @@ impl AutomationEditor {
                 if let Some(pos) = self.click_pos {
                   AutomationEditor::add_block(&mut self.blocks, &mut self.graph, archetype, pos);
                   //if blocks can ever be added with connections, force_recompute needs to be set here
-                  ui.close_menu();
+                  ui.close();
                 }
               }
             }
@@ -180,7 +180,7 @@ impl AutomationEditor {
         node_response.context_menu(|ui| {
           if ui.button("Delete Node").clicked() {
             delete_block = Some(id);
-            ui.close_menu();
+            ui.close();
           }
         });
 
@@ -208,7 +208,7 @@ impl AutomationEditor {
           term_response.context_menu(|ui| {
             if ui.button("Disconnect terminal").clicked() {
               prune_term = Some(t);
-              ui.close_menu();
+              ui.close();
             }
           });
           if term_response.is_pointer_button_down_on()

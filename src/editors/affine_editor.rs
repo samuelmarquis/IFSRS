@@ -26,8 +26,8 @@ impl Default for AffineEditor {
 /// This editor and the weight graph editor will have significant mutable shared state.
 /// Which is always fun.
 impl AffineEditor {
-    pub fn ui_content(&mut self, ctx: &Context){
-        egui::CentralPanel::default().show(ctx, |ui| {
+    pub fn ui_content(&mut self, ui: &mut egui::Ui){
+        egui::CentralPanel::default().show(ui, |ui| {
             let (response, _painter) =
                 ui.allocate_painter(Vec2::new(ui.available_width(), 300.0), Sense::hover());
 

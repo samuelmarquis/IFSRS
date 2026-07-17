@@ -66,8 +66,8 @@ impl Default for ResponseCurveEditor {
 //TODO--SHOULD NOT BE POSSIBLE TO MAKE A GRAPH THAT IS NOT A FUNCTION, SORT POINTS BY X VALUE?
 //TODO--CLICK ANYWHERE ON THE LINE TO ADD ANOTHER POINT
 impl ResponseCurveEditor {
-    pub fn ui_content(&mut self, ctx: &Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    pub fn ui_content(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.selected_curve, Curve::Overall, "Overall");
                 ui.selectable_value(&mut self.selected_curve, Curve::Red, "Red");

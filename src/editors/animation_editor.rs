@@ -18,8 +18,8 @@ impl Default for AnimationEditor {
 /// Not going to worry about this for a while--in fact, we may not need it.
 /// This window will be for things that don't make sense in the automation editor.
 impl AnimationEditor {
-    pub fn ui_content(&mut self, ctx: &Context){
-        egui::CentralPanel::default().show(ctx, |ui| {
+    pub fn ui_content(&mut self, ui: &mut egui::Ui){
+        egui::CentralPanel::default().show(ui, |ui| {
             let (response, _painter) =
                 ui.allocate_painter(Vec2::new(ui.available_width(), 300.0), Sense::hover());
 

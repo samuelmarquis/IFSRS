@@ -41,8 +41,8 @@ impl Default for PaletteEditor {
 /// and scroll up/down to change opacity. (If we imagine a triangle pointing at a position on the palette,
 /// the triangle would become wider as we increase color speed, and hollower (to a wireframe outline) as we adjust opacity.
 impl PaletteEditor {
-    pub fn ui_content(&mut self, ctx: &Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    pub fn ui_content(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| {
             let (response, _painter) =
                 ui.allocate_painter(Vec2::new(ui.available_width(), 300.0), Sense::hover());
 

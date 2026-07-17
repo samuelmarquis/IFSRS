@@ -269,11 +269,9 @@ impl Compute {
         let layout = wgpu.device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[
-                &bind_group_layout,
+                Some(&bind_group_layout),
             ],
-            push_constant_ranges: &[
-
-            ],
+            immediate_size: 0,
         });
 
         let compute_pipeline = Self::create_pipeline_with(wgpu, &layout, &shader);
@@ -354,7 +352,9 @@ impl Compute {
             label: None,
             layout: Some(&layout),
             module: &shader,
-            entry_point: "main",
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
         })
     }
 
@@ -371,7 +371,7 @@ impl Compute {
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: None, timestamp_writes: None });
 
             pass.set_pipeline(&self.compute_pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_bind_group(0, Some(self.bind_group.as_ref()), &[]);
             pass.dispatch_workgroups(WORKGROUP_COUNT as u32, 1, 1);
         }
 
