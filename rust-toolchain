@@ -4,7 +4,8 @@
 # which will treat the first line as the toolchain name, and therefore show it
 # to the user in the error, instead of "error: invalid channel name '[toolchain]'".
 
+# egui 0.35 / wgpu 29 need a recent stable; Cargo.lock pins the dep graph
 [toolchain]
-channel = "1.76.0"
+channel = "stable"
 components = [ "rustfmt", "clippy" ]
 targets = [ "wasm32-unknown-unknown" ]
