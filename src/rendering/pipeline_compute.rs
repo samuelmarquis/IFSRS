@@ -54,7 +54,8 @@ impl Compute {
         let state_buffer = wgpu.device.create_buffer(&BufferDescriptor {
             label: Some("Point state buffer"),
             size: (P_STATE_SIZE * TOTAL_THREADS) as BufferAddress,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            // COPY_SRC so debug readback can inspect point states
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
 
@@ -138,7 +139,7 @@ impl Compute {
                 },
                 BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::all(),
+                    visibility: ShaderStages::COMPUTE | ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: Uniform,
                         has_dynamic_offset: false,
@@ -148,7 +149,7 @@ impl Compute {
                 },
                 BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::all(),
+                    visibility: ShaderStages::COMPUTE | ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: Uniform,
                         has_dynamic_offset: false,
@@ -158,7 +159,7 @@ impl Compute {
                 },
                 BindGroupLayoutEntry {
                     binding: 4,
-                    visibility: wgpu::ShaderStages::all(),
+                    visibility: ShaderStages::COMPUTE | ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: Uniform,
                         has_dynamic_offset: false,
@@ -168,7 +169,7 @@ impl Compute {
                 },
                 BindGroupLayoutEntry {
                     binding: 5,
-                    visibility: wgpu::ShaderStages::all(),
+                    visibility: ShaderStages::COMPUTE | ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: Uniform,
                         has_dynamic_offset: false,
@@ -178,7 +179,7 @@ impl Compute {
                 },
                 BindGroupLayoutEntry {
                     binding: 6,
-                    visibility: wgpu::ShaderStages::all(),
+                    visibility: ShaderStages::COMPUTE | ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: Uniform,
                         has_dynamic_offset: false,
@@ -188,7 +189,7 @@ impl Compute {
                 },
                 BindGroupLayoutEntry {
                     binding: 7,
-                    visibility: wgpu::ShaderStages::all(),
+                    visibility: ShaderStages::COMPUTE | ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: Uniform,
                         has_dynamic_offset: false,
@@ -198,7 +199,7 @@ impl Compute {
                 },
                 BindGroupLayoutEntry {
                     binding: 8,
-                    visibility: wgpu::ShaderStages::all(),
+                    visibility: ShaderStages::COMPUTE | ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: Uniform,
                         has_dynamic_offset: false,

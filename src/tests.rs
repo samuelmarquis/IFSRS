@@ -295,3 +295,53 @@ mod tests {
         assert!((camera_struct.position[2] - 0.01).abs() < 0.001);
     }
 }
+#[cfg(test)]
+mod projection_debug {
+    use crate::model::ifs::IFS;
+    use nalgebra::{Matrix4, Vector4};
+
+    /// Replicates the WGSL project_perspective() on CPU so the projection
+    /// can be debugged without a GPU. Run with:
+    ///   cargo test projection_debug -- --nocapture
+    #[test]
+    fn where_do_cube_corners_land() {
+        let mut ifs = IFS::cube_example();
+        let (w, h) = (873.0f32, 698.0f32);
+        let cam = ifs.camera.create_camera_struct();
+        // [[f32;4];4] from nalgebra is column-major, same as WGSL mat4x4
+        let m = Matrix4::from(cam.view_proj_mat);
+        println!("view_proj_mat (columns):");
+        for c in 0..4 { println!("  col{}: {:?}", c, cam.view_proj_mat[c]); }
+        println!("camera position: {:?}", cam.position);
+        println!("camera forward:  {:?}", cam.forward);
+
+        let mut pts: Vec<(f32, f32, f32)> = vec![(0.0, 0.0, 0.0)];
+        for &x in &[-0.5f32, 0.5] {
+            for &y in &[-0.5f32, 0.5] {
+                for &z in &[-0.5f32, 0.5] {
+                    pts.push((x, y, z));
+                }
+            }
+        }
+        for (x, y, z) in pts {
+            let p = m * Vector4::new(x, y, z, 1.0);
+            let dir = p.xyz().normalize();
+            let behind = dir.z > 0.0; // shader: discard when dot(dir,(0,0,-1)) < 0
+            if p.w == 0.0 {
+                println!("({x:5.1},{y:5.1},{z:5.1})  w=0 DISCARD");
+                continue;
+            }
+            let n = p / p.w;
+            let clamped_out = n.x.abs() > 1.0 || n.y.abs() > 1.0;
+            let ratio = w / h;
+            let px = (n.x + 1.0) * 0.5 * w - 0.5;
+            let py = (n.y * ratio + 1.0) * 0.5 * h - 0.5;
+            println!(
+                "({x:5.1},{y:5.1},{z:5.1})  clip=({:8.3},{:8.3},{:8.3},{:8.3})  ndc=({:7.3},{:7.3})  {}  {}  px=({px:7.1},{py:7.1})",
+                p.x, p.y, p.z, p.w, n.x, n.y,
+                if behind { "BEHIND->DISCARD" } else { "kept           " },
+                if clamped_out { "EDGE->DISCARD" } else { "in-frame     " },
+            );
+        }
+    }
+}

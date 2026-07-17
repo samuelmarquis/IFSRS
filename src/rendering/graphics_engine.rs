@@ -54,6 +54,11 @@ struct Color([f32; 4]);
 
 impl GraphicsEngine {
     pub fn new_engine(wgpu: &RenderState, ifs_rx: Receiver<IFS>, app_tx: SyncSender<TextureId>) -> Self {
+        // surface validation errors loudly instead of relying on log filters
+        wgpu.device.on_uncaptured_error(std::sync::Arc::new(|e| {
+            eprintln!("WGPU ERROR: {e}");
+        }));
+
         let shader_desc = wgpu::include_wgsl!("ifs_kernel.wgsl");
         let shader = wgpu.device.create_shader_module(shader_desc);
 
@@ -196,9 +201,90 @@ impl GraphicsEngine {
             label: Some("Histogram buffer"),
             size: ((model.width * model.height) as usize * size_of::<[f32; 4]>()) as BufferAddress,
             // COPY_DST so clear_buffer can zero it in place on later resets
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         })
+    }
+
+    /// DEBUG: read the histogram back and print it as ASCII density art, to
+    /// tell apart "accumulation is wrong" from "display is wrong".
+    fn debug_dump_histogram(&self, wgpu: &RenderState) {
+        let (w, h) = (self.model.width as usize, self.model.height as usize);
+        let size = (w * h * size_of::<[f32; 4]>()) as BufferAddress;
+        let staging = wgpu.device.create_buffer(&BufferDescriptor {
+            label: Some("Histogram readback"),
+            size,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = wgpu.device.create_command_encoder(&CommandEncoderDescriptor { label: None });
+        encoder.copy_buffer_to_buffer(&self.compute_pipeline.histogram_buffer, 0, &staging, 0, size);
+        wgpu.queue.submit([encoder.finish()]);
+        let slice = staging.slice(..);
+        slice.map_async(MapMode::Read, |_| {});
+        let _ = wgpu.device.poll(PollType::wait_indefinitely());
+        let data = slice.get_mapped_range();
+        let px: &[[f32; 4]] = bytemuck::cast_slice(&data);
+
+        println!("hist[0] sentinel = {:?}", px[0]);
+
+        let (gw, gh) = (64usize, 24usize);
+        let mut grid = vec![0f32; gw * gh];
+        let mut max_a = 0f32;
+        let mut nonzero = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                let a = px[x + y * w][3];
+                if a > 0.0 {
+                    nonzero += 1;
+                    max_a = max_a.max(a);
+                    grid[(x * gw / w) + (y * gh / h) * gw] += a;
+                }
+            }
+        }
+        let gmax = grid.iter().cloned().fold(0f32, f32::max).max(1e-9);
+        println!("== histogram {}x{}: {} nonzero px, max alpha {:.4} ==", w, h, nonzero, max_a);
+        let ramp = [' ', '.', ':', '*', '#', '@'];
+        for gy in 0..gh {
+            let row: String = (0..gw).map(|gx| {
+                let v = grid[gx + gy * gw] / gmax;
+                ramp[((v * 5.0).ceil() as usize).min(5)]
+            }).collect();
+            println!("|{row}|");
+        }
+        drop(data);
+
+        // point states: pos(vec4) + color_index + dummy0 + iterator_index + iteration_depth
+        let ssize = (P_STATE_SIZE * TOTAL_THREADS) as BufferAddress;
+        let sstaging = wgpu.device.create_buffer(&BufferDescriptor {
+            label: Some("State readback"),
+            size: ssize,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = wgpu.device.create_command_encoder(&CommandEncoderDescriptor { label: None });
+        encoder.copy_buffer_to_buffer(&self.compute_pipeline.state_buffer, 0, &sstaging, 0, ssize);
+        wgpu.queue.submit([encoder.finish()]);
+        let sslice = sstaging.slice(..);
+        sslice.map_async(MapMode::Read, |_| {});
+        let _ = wgpu.device.poll(PollType::wait_indefinitely());
+        let sdata = sslice.get_mapped_range();
+        let states: &[[f32; 8]] = bytemuck::cast_slice(&sdata);
+        let mut invalid = 0usize;
+        let mut zero_pos = 0usize;
+        for s in states {
+            if s[7].to_bits() as i32 == -1 || f32::from_bits(s[7].to_bits()) < 0.0 { }
+            let depth = i32::from_ne_bytes(s[7].to_ne_bytes());
+            if depth == -1 { invalid += 1; }
+            if s[0] == 0.0 && s[1] == 0.0 && s[2] == 0.0 { zero_pos += 1; }
+        }
+        println!("== {} states: {} depth==-1, {} at origin ==", states.len(), invalid, zero_pos);
+        for s in states.iter().take(6) {
+            let idx = i32::from_ne_bytes(s[6].to_ne_bytes());
+            let depth = i32::from_ne_bytes(s[7].to_ne_bytes());
+            println!("  pos=({:9.4},{:9.4},{:9.4}) color={:6.3} iter_idx={} depth={}",
+                     s[0], s[1], s[2], s[4], idx, depth);
+        }
     }
 
 
