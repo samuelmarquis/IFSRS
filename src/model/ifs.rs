@@ -172,7 +172,8 @@ impl IFS{
             background_color: [0.0, 0.0, 0.0],
             camera: Camera {
                 position: Point3::new(1.5297344,  -2.8017617, -4.790808),
-                orientation: Quaternion::new(0.71461225, -0.33977485, -0.060941823, 0.0),
+                // normalized: the direction-vector math assumes a unit quaternion
+                orientation: Quaternion::new(0.71461225, -0.33977485, -0.060941823, 0.0).normalize(),
                 fov: 60.0,
                 aperture: 0.05413333333333333,
                 focus_distance: 6.15,

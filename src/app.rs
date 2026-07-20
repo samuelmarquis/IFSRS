@@ -344,9 +344,40 @@ impl eframe::App for Display<'_> {
       self.ifs.width = ui.available_width() as u32;
       self.ifs.height = ui.available_height() as u32;
       self.viewport.ui_content(ui, self.viewport_texture);
-      self.ifs.camera.translate(self.viewport.pos_delta);
 
-      // TODO: track resizes and send a size message
+      let vp = &self.viewport;
+      let cam = &mut self.ifs.camera;
+      cam.translate(vp.pos_delta);
+
+      // IFSRenderer's sensitivity: pixel deltas scaled by fov/180 * 0.01,
+      // so looking around slows down proportionally as you zoom in
+      let rot_speed = (cam.fov / 180.0) * 0.01;
+      if vp.drag_delta != egui::Vec2::ZERO {
+        cam.rotate(nalgebra::Vector3::new(
+          vp.drag_delta.x as f64 * rot_speed,
+          -vp.drag_delta.y as f64 * rot_speed, // inverted y
+          0.0,
+        ));
+      }
+      if vp.orbit_delta != egui::Vec2::ZERO {
+        let pivot = cam.position + cam.forward_direction * cam.focus_distance;
+        cam.orbit_around(pivot, nalgebra::Vector3::new(
+          vp.orbit_delta.x as f64 * rot_speed,
+          -vp.orbit_delta.y as f64 * rot_speed, // inverted y
+          0.0,
+        ));
+      }
+      if vp.roll_delta != 0.0 {
+        // roll is not fov-scaled upstream, just the 0.01 base sensitivity
+        cam.rotate(nalgebra::Vector3::new(0.0, 0.0, vp.roll_delta as f64 * 0.01));
+      }
+      if vp.fov_scale != 1.0 {
+        cam.fov = (cam.fov * vp.fov_scale as f64).clamp(1.0, 179.0);
+      }
+      if vp.scroll_lines != 0.0 {
+        // multiplicative focus-distance change, ~10% per wheel line
+        cam.focus_distance += vp.scroll_lines as f64 * cam.focus_distance * 0.1;
+      }
     });
 
     ctx.request_repaint();

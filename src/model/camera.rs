@@ -1,6 +1,6 @@
 use std::hash::{Hash, Hasher};
 use crate::rendering::gpu_structs::CameraStruct;
-use nalgebra::{Matrix4, Vector3, Quaternion, Point3, Vector4, convert, Rotation3};
+use nalgebra::{Matrix4, Vector3, Quaternion, UnitQuaternion, Point3, Vector4, convert, Rotation3};
 use serde::{Deserialize, Serialize};
 use crate::util::math_extensions::{transform_vector, to_radians};
 #[derive(Serialize, Deserialize)]
@@ -90,6 +90,27 @@ impl Camera {
         self.position += self.right_direction * translate_vector.x
                       + self.up_direction * translate_vector.y
                       + self.forward_direction * translate_vector.z;
+    }
+
+    /// Rotates the camera orientation by Euler angle (yaw, pitch, roll)
+    /// deltas in radians, in camera-local space (ported from IFSRenderer's
+    /// Camera.Rotate, which matches .NET's CreateFromYawPitchRoll: the
+    /// composed rotation is yaw-about-Y * pitch-about-X * roll-about-Z).
+    pub fn rotate(&mut self, ypr: Vector3<f64>) {
+        let rotq = (UnitQuaternion::from_axis_angle(&Vector3::y_axis(), ypr.x)
+            * UnitQuaternion::from_axis_angle(&Vector3::x_axis(), ypr.y)
+            * UnitQuaternion::from_axis_angle(&Vector3::z_axis(), ypr.z))
+            .into_inner();
+        self.orientation = (self.orientation * rotq).normalize();
+        self.update_direction_vectors();
+    }
+
+    /// Orbits the camera around a pivot point while keeping it aimed at the
+    /// pivot (ported from IFSRenderer's Camera.OrbitAround).
+    pub fn orbit_around(&mut self, pivot: Point3<f64>, ypr: Vector3<f64>) {
+        let distance = (self.position - pivot).norm();
+        self.rotate(ypr);
+        self.position = pivot - self.forward_direction * distance;
     }
 
     pub fn create_camera_struct(&mut self) -> CameraStruct {
